@@ -16,6 +16,8 @@ static char *ngx_http_traction_zone_cmd(ngx_conf_t *cf, ngx_command_t *cmd,
     void *conf);
 static char *ngx_http_traction_status_cmd(ngx_conf_t *cf, ngx_command_t *cmd,
     void *conf);
+static char *ngx_http_traction_metrics_cmd(ngx_conf_t *cf, ngx_command_t *cmd,
+    void *conf);
 static char *ngx_http_traction_warning_action_cmd(ngx_conf_t *cf,
     ngx_command_t *cmd, void *conf);
 static ngx_int_t ngx_http_traction_zone_slot(ngx_conf_t *cf, ngx_str_t *value,
@@ -25,6 +27,7 @@ extern ngx_int_t  traction_handler(ngx_http_request_t *r);
 extern ngx_int_t  traction_log_handler(ngx_http_request_t *r);
 extern ngx_int_t  traction_header_filter_init(ngx_conf_t *cf);
 extern ngx_int_t  traction_status_handler(ngx_http_request_t *r);
+extern ngx_int_t  traction_metrics_handler(ngx_http_request_t *r);
 
 static ngx_command_t  traction_commands[] = {
 
@@ -87,6 +90,13 @@ static ngx_command_t  traction_commands[] = {
     { ngx_string("traction_warning_action"),
       NGX_HTTP_MAIN_CONF|NGX_HTTP_SRV_CONF|NGX_HTTP_LOC_CONF|NGX_CONF_TAKE1,
       ngx_http_traction_warning_action_cmd,
+      NGX_HTTP_LOC_CONF_OFFSET,
+      0,
+      NULL },
+
+    { ngx_string("traction_metrics"),
+      NGX_HTTP_LOC_CONF|NGX_CONF_TAKE1,
+      ngx_http_traction_metrics_cmd,
       NGX_HTTP_LOC_CONF_OFFSET,
       0,
       NULL },
@@ -156,6 +166,7 @@ ngx_http_traction_zone_cmd(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
     ngx_http_traction_zone_t       *zone;
     ngx_str_t                      *value;
     ssize_t                         size;
+    size_t                          minimo;
     ngx_uint_t                      i;
     ngx_uint_t                      window;
 
@@ -210,8 +221,29 @@ ngx_http_traction_zone_cmd(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
         }
     }
 
-    if (size == NGX_ERROR || size < (ssize_t) traction_zone_shm_size(window)) {
-        size = (ssize_t) traction_zone_shm_size(window);
+    /*
+     * A struct da zona e alocada DO SLAB que o nginx monta no segmento, nao
+     * escrita em shm.addr -- ver o comentario em traction_zone_init. Logo o
+     * tamanho tem de cobrir a struct MAIS o overhead do slab (header,
+     * paginas, stats). 8 paginas e o minimo que os modulos do proprio nginx
+     * exigem das suas zonas; sem este teste, `traction_zone z 1k window=1`
+     * era aceito e o slab do nginx nao se comporta num segmento menor que
+     * uma pagina.
+     */
+    minimo = traction_zone_shm_size(window) + 8 * ngx_pagesize;
+
+    if (size == NGX_ERROR || size < (ssize_t) minimo) {
+        if (cf->args->nelts >= 3 && size != NGX_ERROR
+            && size < (ssize_t) minimo)
+        {
+            ngx_conf_log_error(NGX_LOG_EMERG, cf, 0,
+                               "traction zone \"%V\" is too small for a "
+                               "window of %ui s: at least %uz bytes are "
+                               "required", &value[1], window, minimo);
+            return NGX_CONF_ERROR;
+        }
+
+        size = (ssize_t) minimo;
     }
 
     zone = ngx_array_push(&tmcf->zones);
@@ -282,6 +314,32 @@ ngx_http_traction_status_cmd(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
     }
 
     clcf->handler = traction_status_handler;
+
+    return NGX_CONF_OK;
+}
+
+static char *
+ngx_http_traction_metrics_cmd(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
+{
+    ngx_http_traction_loc_conf_t   *tlcf = conf;
+    ngx_http_core_loc_conf_t       *clcf;
+    ngx_str_t                      *value;
+
+    value = cf->args->elts;
+
+    if (ngx_http_traction_zone_slot(cf, &value[1], &tlcf->status_zone) != NGX_OK)
+    {
+        return NGX_CONF_ERROR;
+    }
+
+    tlcf->status_enabled = 1;
+
+    clcf = ngx_http_conf_get_module_loc_conf(cf, ngx_http_core_module);
+    if (clcf == NULL) {
+        return NGX_CONF_ERROR;
+    }
+
+    clcf->handler = traction_metrics_handler;
 
     return NGX_CONF_OK;
 }

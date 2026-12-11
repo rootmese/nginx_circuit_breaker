@@ -11,6 +11,13 @@
 #define TRACTION_ZONE            "traction_zone_"
 #define TRACTION_ZONE_LEN        (sizeof(TRACTION_ZONE) - 1)
 
+/*
+ * Sentinela de rotacao do bucket: epoch com este valor significa "alguem
+ * esta zerando este bucket agora". Quem le tem de PULAR o bucket; quem
+ * escreve tem de esperar. Nao e um segundo valido.
+ */
+#define TRACTION_EPOCH_LOCK      ((ngx_atomic_uint_t) -1)
+
 typedef struct {
     ngx_atomic_t  requests;
     ngx_atomic_t  errors;
@@ -18,9 +25,19 @@ typedef struct {
     ngx_atomic_t  epoch;
 } traction_bucket_t;
 
+/*
+ * Versao do layout da shared memory. Mudou campo ou ordem? Sobe o numero.
+ * O init compara e, se nao casar, zera e reinicializa o segmento em vez de
+ * ler os campos no offset errado -- o que aconteceria num reload que
+ * reaproveita o segmento do ciclo anterior.
+ */
+#define TRACTION_SHM_VERSION     2
+
 typedef struct {
+    ngx_uint_t         version;
     ngx_uint_t         window;
-    ngx_atomic_t       shed_counter;
+    ngx_atomic_t       shed_counter;      /* rate_limit do warning */
+    ngx_atomic_t       recovery_counter;  /* rampa do recovery */
     ngx_atomic_t       last_state;
     traction_bucket_t  buckets[1];
 } traction_zone_shm_t;

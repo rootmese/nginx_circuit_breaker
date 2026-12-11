@@ -7,7 +7,7 @@
 
 #include "traction_shared_memory.h"
 
-#define TRACTION_VERSION "0.1.0-beta"
+#define TRACTION_VERSION "0.4.3-beta"
 
 typedef struct ngx_http_traction_zone_s {
     ngx_str_t               name;
@@ -19,6 +19,19 @@ typedef struct ngx_http_traction_zone_s {
 typedef struct {
     ngx_array_t             zones;
 } ngx_http_traction_main_conf_t;
+
+/*
+ * Contexto da requisicao: guarda o que o PREACCESS calculou para o filtro de
+ * header reaproveitar. Antes o filtro recalculava a janela inteira em toda
+ * resposta -- o dobro do custo, e com resultado possivelmente diferente do
+ * que decidiu a requisicao, porque o tempo andou entre as duas contas.
+ */
+typedef struct {
+    double                  score;
+    uint64_t                requests;
+    ngx_uint_t              state;
+    ngx_flag_t              evaluated;
+} ngx_http_traction_ctx_t;
 
 typedef struct {
     ngx_flag_t              enabled;
