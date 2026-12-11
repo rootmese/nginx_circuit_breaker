@@ -82,7 +82,14 @@ traction_merge_loc_conf(ngx_conf_t *cf, void *parent, void *child)
     ngx_conf_merge_value(conf->enabled, prev->enabled, 0);
     ngx_conf_merge_value(conf->status_enabled, prev->status_enabled, 0);
     ngx_conf_merge_value(conf->log_enabled, prev->log_enabled, 0);
-    ngx_conf_merge_msec_value(conf->latency_threshold, prev->latency_threshold, 0);
+    /*
+     * O default TEM de continuar NGX_CONF_UNSET_MSEC: quem nao configurou
+     * `traction_latency_threshold` nao quer score de latencia. Com default 0
+     * o teste do handler passava sempre e qualquer requisicao de 1 ms virava
+     * erro de latencia -- o score ia a zero e o modulo devolvia 503 em tudo.
+     */
+    ngx_conf_merge_msec_value(conf->latency_threshold, prev->latency_threshold,
+                              NGX_CONF_UNSET_MSEC);
     ngx_conf_merge_uint_value(conf->warning_threshold, prev->warning_threshold,
                               80);
     ngx_conf_merge_uint_value(conf->critical_threshold, prev->critical_threshold,

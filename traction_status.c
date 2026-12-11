@@ -24,14 +24,30 @@ traction_status_handler(ngx_http_request_t *r)
     size_t                         len;
     ngx_http_traction_zone_t      *zone;
 
+    ngx_int_t  rc;
+
     if (r->method != NGX_HTTP_GET && r->method != NGX_HTTP_HEAD) {
         return NGX_HTTP_NOT_ALLOWED;
     }
 
+    /*
+     * Content handler tem de descartar o corpo. Sem isto um GET com corpo
+     * (que e legal) deixa bytes nao lidos e atrapalha o keepalive.
+     */
+    rc = ngx_http_discard_request_body(r);
+    if (rc != NGX_OK) {
+        return rc;
+    }
+
     conf = ngx_http_get_module_loc_conf(r, ngx_http_traction_control_module);
 
+    /*
+     * NGX_DECLINED nao e retorno valido de content handler: o
+     * ngx_http_finalize_request nao trata -5 e a requisicao fica em estado
+     * indefinido.
+     */
     if (!conf->status_enabled || conf->status_zone == NULL) {
-        return NGX_DECLINED;
+        return NGX_HTTP_NOT_FOUND;
     }
 
     zone = conf->status_zone;
@@ -47,10 +63,7 @@ traction_status_handler(ngx_http_request_t *r)
     }
 
     stats = traction_calculate_stats(zone->shm);
-    state = traction_get_state(
-    conf,
-    stats.score,
-    zone->shm);
+    state = traction_get_state(conf, &stats, zone->shm);
 
     if (stats.requests > 0) {
         error_rate = ((double) stats.errors / (double) stats.requests) * 100.0;
@@ -68,6 +81,7 @@ traction_status_handler(ngx_http_request_t *r)
     end = ngx_snprintf(start, len,
         "Traction Status\n"
         "===============\n"
+        "version: %s\n"
         "zone: %V\n"
         "window: %ui s\n"
         "score: %.2f\n"
@@ -77,7 +91,9 @@ traction_status_handler(ngx_http_request_t *r)
         "state: %s\n"
         "thresholds: warning=%ui critical=%ui emergency=%ui\n"
         "warning_action: %s\n"
-        "warning_reject_rate: %ui%%\n",
+        "warning_reject_rate: %ui%%\n"
+        "thresholds_source: this location\n",
+        (u_char *) TRACTION_VERSION,
         &zone->name,
         zone->window,
         stats.score,
@@ -111,11 +127,9 @@ traction_status_handler(ngx_http_request_t *r)
     out.buf = b;
     out.next = NULL;
 
-    {
-        ngx_int_t rc = ngx_http_send_header(r);
-        if (rc == NGX_ERROR || rc > NGX_OK || r->header_only) {
-            return rc;
-        }
+    rc = ngx_http_send_header(r);
+    if (rc == NGX_ERROR || rc > NGX_OK || r->header_only) {
+        return rc;
     }
 
     return ngx_http_output_filter(r, &out);

@@ -52,6 +52,7 @@ ngx_int_t
 traction_header_filter(ngx_http_request_t *r)
 {
     ngx_http_traction_loc_conf_t  *conf;
+    ngx_http_traction_ctx_t       *ctx;
     traction_stats_t               stats;
     traction_state_e               state;
     u_char                         score_buf[32];
@@ -67,8 +68,24 @@ traction_header_filter(ngx_http_request_t *r)
         return ngx_http_next_header_filter(r);
     }
 
-    stats = traction_calculate_stats(conf->zone->shm);
-    state = traction_get_state(conf, stats.score, conf->zone->shm);
+    /*
+     * Reaproveita o que o PREACCESS ja calculou para ESTA requisicao. Assim o
+     * header diz o mesmo estado que decidiu a requisicao, e a janela nao e
+     * percorrida duas vezes por requisicao.
+     */
+    ctx = ngx_http_get_module_ctx(r, ngx_http_traction_control_module);
+
+    if (ctx != NULL && ctx->evaluated) {
+        stats.score = ctx->score;
+        stats.requests = ctx->requests;
+        stats.errors = 0;
+        stats.latency_errors = 0;
+        state = (traction_state_e) ctx->state;
+
+    } else {
+        stats = traction_calculate_stats(conf->zone->shm);
+        state = traction_get_state(conf, &stats, conf->zone->shm);
+    }
 
     if ((state != TRACTION_STATE_WARNING && state != TRACTION_STATE_RECOVERY)
         || !traction_warning_emit_headers(conf))
